@@ -1,0 +1,7 @@
+# Locked house style (approved by sho, 2026-12-12)
+
+Style 4 in `proto/dirs.html?dir=4`, "torch-lit night":
+- Fully 3D toon characters (`person3D`): big round heads, big noses, beards, headscarves, chunky bodies. 3D goats and chickens.
+- Sandstone block houses with beam ends, barred windows that glow at night, plank doors, rock-chimney backdrop.
+- Night sky gradient, moonlight plus warm torches, cave lamps and bloom.
+- A diorama cut face showing underground cave rooms joined by ladders.
