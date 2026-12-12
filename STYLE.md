@@ -11,3 +11,6 @@ Style 4 in `proto/dirs.html?dir=4`, "torch-lit night":
 - Kokoro `am_liam`, speed 1.0, lang en-us.
 - Generate whole sentences or paragraphs in one call. Never split into clause fragments, and never trim inside a sentence, because both clip words and break pronunciation.
 - Pauses go only between sentences.
+
+# Audio rule (sho, 2026-12-12)
+- NO MUSIC, ever. Use narration and sound effects only.
