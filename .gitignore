@@ -1,0 +1,7 @@
+node_modules/
+*.onnx
+*.bin
+out/
+frames/
+*.wav
+*.mp4

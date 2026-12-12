@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
+</head><body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const W = 720, H = 1280;
+const WORDS = await (await fetch('/pv/am_michael.wav.json')).json();
+const VO_OFFSET = 0.25;
+let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const INK = '#2b1709';
+
+// ---------------- renderer + post ----------------
+const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+renderer.setSize(W, H); renderer.setPixelRatio(1);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.95;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, W / H, 0.3, 160);
+
+const rt = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, samples: 4 });
+rt.depthTexture = new THREE.DepthTexture(W, H); rt.depthTexture.type = THREE.UnsignedIntType;
+const composer = new EffectComposer(renderer, rt);
+composer.addPass(new RenderPass(scene, camera));
+class OutlinePass extends ShaderPass {
+  render(r, wb, rb, dt, mask) { this.uniforms.tDepth.value = rb.depthTexture; super.render(r, wb, rb, dt, mask); }
+}
+const outline = new OutlinePass({
+  uniforms: { tDiffuse: { value: null }, tDepth: { value: null }, res: { value: new THREE.Vector2(W, H) }, near: { value: .3 }, far: { value: 160 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+  fragmentShader: `uniform sampler2D tDiffuse, tDepth; uniform vec2 res; uniform float near, far; varying vec2 vUv;
+  float lin(vec2 uv){ float z=texture2D(tDepth,uv).x*2.-1.; return 2.*near*far/(far+near-z*(far-near)); }
+  void main(){
+    vec4 c=texture2D(tDiffuse,vUv); vec2 px=1.6/res;
+    float d=lin(vUv), dl=lin(vUv-vec2(px.x,0.)), dr=lin(vUv+vec2(px.x,0.)), du=lin(vUv+vec2(0.,px.y)), dd=lin(vUv-vec2(0.,px.y));
+    float e=(abs(dl+dr-2.*d)+abs(du+dd-2.*d))/d;
+    float edge=smoothstep(.04,.12,e);
+    // luminance edges (faint) for painted look
+    float l=dot(c.rgb,vec3(.3,.59,.11));
+    float ll=dot(texture2D(tDiffuse,vUv-vec2(px.x,0.)).rgb,vec3(.3,.59,.11)), lu=dot(texture2D(tDiffuse,vUv+vec2(0.,px.y)).rgb,vec3(.3,.59,.11));
+    edge=max(edge, smoothstep(.22,.45,abs(l-ll)+abs(l-lu))*.5);
+    c.rgb=mix(c.rgb, vec3(.12,.06,.03), edge*.9);
+    gl_FragColor=c; }`
+});
+composer.addPass(outline);
+const bloom = new UnrealBloomPass(new THREE.Vector2(W / 2, H / 2), 0.4, 0.4, 1.05);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+const out = document.createElement('canvas'); out.width = W; out.height = H; document.body.appendChild(out);
+const octx = out.getContext('2d');
+
+// ---------------- textures ----------------
+function tex(w, h, draw, repeat) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d');
+  g.lineJoin = g.lineCap = 'round'; draw(g, w, h);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(...repeat); } return t;
+}
+const grad3 = (() => { const d = new Uint8Array([90, 170, 255]); const t = new THREE.DataTexture(d, 3, 1, THREE.RedFormat); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true; return t; })();
+const toon = (o) => new THREE.MeshToonMaterial({ gradientMap: grad3, ...o });
+
+// painted mud-brick wall with inked face border
+function brickTex(base, seedOff) {
+  return tex(512, 512, (g, w, h) => {
+    g.fillStyle = base; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 1500; i++) { g.fillStyle = `rgba(120,80,40,${.05 + rnd() * .08})`; g.fillRect(rnd() * w, rnd() * h, 3 + rnd() * 10, 2 + rnd() * 6); }
+    g.strokeStyle = 'rgba(90,55,25,.55)'; g.lineWidth = 3;
+    for (let y = 18; y < h - 10; y += 46) for (let x = ((y / 46) % 2) * 40 + 12; x < w - 20; x += 80) { g.beginPath(); g.roundRect(x, y, 70, 38, 6); g.stroke(); }
+    g.strokeStyle = INK; g.lineWidth = 14; g.strokeRect(0, 0, w, h);
+  });
+}
+const wallTexes = ['#e2bf8e', '#d9ae7a', '#e8c9a0', '#cfa06c'].map(brickTex);
+const roofTex = tex(256, 256, (g, w, h) => { g.fillStyle = '#c99366'; g.fillRect(0, 0, w, h); for (let i = 0; i < 400; i++) { g.fillStyle = `rgba(100,60,30,${rnd() * .15})`; g.fillRect(rnd() * w, rnd() * h, 8, 3); } g.strokeStyle = INK; g.lineWidth = 10; g.strokeRect(0, 0, w, h); });
+const groundTex = tex(1024, 1024, (g, w, h) => {
+  g.fillStyle = '#e6caa0'; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 6000; i++) { const v = rnd(); g.fillStyle = `rgba(${140 + v * 60},${100 + v * 50},${60 + v * 40},${.25 + rnd() * .3})`; g.beginPath(); g.ellipse(rnd() * w, rnd() * h, 1 + rnd() * 4, 1 + rnd() * 3, rnd() * 3, 0, 7); g.fill(); }
+  for (let i = 0; i < 220; i++) { g.strokeStyle = 'rgba(90,60,30,.5)'; g.lineWidth = 2; const x = rnd() * w, y = rnd() * h; g.beginPath(); g.moveTo(x, y); g.lineTo(x + 6 - rnd() * 12, y - 8); g.stroke(); }
+  for (let i = 0; i < 60; i++) { g.fillStyle = '#7fa04a'; const x = rnd() * w, y = rnd() * h; for (let k = 0; k < 5; k++) { g.beginPath(); g.moveTo(x + k * 3, y); g.lineTo(x + k * 3 - 2 + rnd() * 4, y - 8 - rnd() * 6); g.lineWidth = 2; g.strokeStyle = '#5f8a36'; g.stroke(); } }
+}, [4, 4]);
+function soilTex(kind) { // cross-section face
+  return tex(2048, 512, (g, w, h) => {
+    if (kind === 'village') {
+      const gr = g.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, '#a8703f'); gr.addColorStop(1, '#6e4220'); g.fillStyle = gr; g.fillRect(0, 0, w, h);
+      g.fillStyle = '#c99a62'; g.fillRect(0, 0, w, 26);
+    } else {
+      const gr = g.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, '#4fa3a8'); gr.addColorStop(.28, '#3a7f86'); gr.addColorStop(.3, '#5b4a2c'); gr.addColorStop(.62, '#4a3a22'); gr.addColorStop(.64, '#8a6a52'); gr.addColorStop(1, '#6a4e3a');
+      g.fillStyle = gr; g.fillRect(0, 0, w, h);
+      g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 4; for (let i = 0; i < 30; i++) { const x = rnd() * w, y = 15 + rnd() * h * .22; g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + 20, y - 6, x + 40, y); g.stroke(); }
+      g.fillStyle = 'rgba(30,20,10,.35)'; for (let i = 0; i < 300; i++) { g.beginPath(); g.arc(rnd() * w, h * .3 + rnd() * h * .32, 2 + rnd() * 5, 0, 7); g.fill(); }
+    }
+    // roots
+    g.strokeStyle = kind === 'village' ? '#f2d9b0' : '#cbb08a'; g.lineWidth = 4;
+    for (let i = 0; i < 70; i++) { let x = rnd() * w, y = kind === 'village' ? 20 : h * .3; g.beginPath(); g.moveTo(x, y); for (let k = 0; k < 6; k++) { x += (rnd() - .5) * 50; y += 12 + rnd() * 25; g.lineTo(x, y); } g.stroke(); }
+    // stones
+    for (let i = 0; i < 90; i++) { const x = rnd() * w, y = (kind === 'village' ? 40 : h * .66) + rnd() * h * .6, r = 8 + rnd() * 18; g.fillStyle = ['#9c8a7a', '#b5a593', '#7d6c5e'][i % 3]; g.beginPath(); g.ellipse(x, y, r * 1.3, r, rnd() * 3, 0, 7); g.fill(); g.strokeStyle = INK; g.lineWidth = 4; g.stroke(); }
+    g.strokeStyle = INK; g.lineWidth = 12; g.beginPath(); g.moveTo(0, 6); g.lineTo(w, 6); g.stroke();
+  });
+}
+const skyTex = tex(64, 512, (g, w, h) => { const gr = g.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, '#5b7fc4'); gr.addColorStop(.45, '#f0a87a'); gr.addColorStop(.75, '#ffcf8f'); gr.addColorStop(1, '#ffe2b0'); g.fillStyle = gr; g.fillRect(0, 0, w, h); });
+scene.background = skyTex;
+scene.fog = new THREE.Fog(0xf3c493, 35, 95);
+
+// ---------------- lights ----------------
+const sun = new THREE.DirectionalLight(0xfff0d8, 1.7); sun.position.set(-10, 20, 14); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -30, right: 30, top: 30, bottom: -30, far: 90 }); sun.shadow.bias = -.0005;
+scene.add(sun, new THREE.HemisphereLight(0xcfe3ff, 0xc08850, .75));
+
+// ---------------- world ----------------
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(39, 60), toon({ map: groundTex }));
+ground.rotation.x = -Math.PI / 2; ground.position.set(10.5, 0, -26); ground.receiveShadow = true; scene.add(ground);
+// diorama blocks with cut face at z=4
+function block(x0, x1, kind, topMat) {
+  const w = x1 - x0, mats = [toon({ color: 0x6e4220 }), toon({ color: 0x6e4220 }), topMat, toon({ color: 0x6e4220 }), toon({ map: soilTex(kind) }), toon({ color: 0x6e4220 })];
+  const b = new THREE.Mesh(new THREE.BoxGeometry(w, 6, 60), mats); b.position.set((x0 + x1) / 2, -3.001, -26); b.receiveShadow = true; scene.add(b);
+}
+block(-9, 30, 'village', new THREE.MeshBasicMaterial({ visible: false }));
+const swampTop = tex(512, 512, (g, w, h) => { g.fillStyle = '#4f9a8f'; g.fillRect(0, 0, w, h); for (let i = 0; i < 260; i++) { g.fillStyle = rnd() > .5 ? 'rgba(120,150,70,.6)' : 'rgba(255,255,255,.25)'; g.beginPath(); g.ellipse(rnd() * w, rnd() * h, 6 + rnd() * 18, 3 + rnd() * 6, 0, 0, 7); g.fill(); } }, [6, 8]);
+block(-45, -9, 'swamp', toon({ map: swampTop }));
+// backdrop hills
+const hills = new THREE.Mesh(new THREE.PlaneGeometry(220, 40), new THREE.MeshBasicMaterial({ transparent: true, fog: false, map: tex(2048, 400, (g, w, h) => {
+  const layer = (col, base, amp, f) => { g.fillStyle = col; g.beginPath(); g.moveTo(0, h); for (let x = 0; x <= w; x += 8) g.lineTo(x, base - Math.sin(x * f) * amp - Math.sin(x * f * 2.7 + 1) * amp * .4); g.lineTo(w, h); g.fill(); g.strokeStyle = INK; g.lineWidth = 4; g.stroke(); };
+  layer('#b99ab8', 190, 60, .004); layer('#c8a38a', 260, 45, .007); layer('#9cb46a', 330, 25, .011);
+  for (let i = 0; i < 40; i++) { const x = rnd() * w, y = 300 + rnd() * 30; g.fillStyle = '#4f7a34'; g.beginPath(); g.ellipse(x, y - 30, 9, 34, 0, 0, 7); g.fill(); g.strokeStyle = INK; g.lineWidth = 3; g.stroke(); }
+}) }));
+hills.position.set(0, 12, -70); scene.add(hills);
+
+// houses
+const fires = [];
+function house(x, z, w, d, h, burning, ti) {
+  const g = new THREE.Group(), wm = toon({ map: wallTexes[ti % 4] });
+  const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), [wm, wm, toon({ map: roofTex }), wm, wm, wm]); b.position.y = h / 2; b.castShadow = b.receiveShadow = true;
+  const lip = new THREE.Mesh(new THREE.BoxGeometry(w + .25, .22, d + .25), toon({ map: roofTex })); lip.position.y = h + .1; lip.castShadow = true;
+  const dark = toon({ color: 0x3a2010 }), wood = toon({ color: 0x8a5a32 });
+  const door = new THREE.Mesh(new THREE.BoxGeometry(.75, 1.35, .08), wood); door.position.set(-w * .2, .68, d / 2 + .02);
+  const win = new THREE.Mesh(new THREE.BoxGeometry(.5, .5, .06), dark); win.position.set(w * .26, h * .64, d / 2 + .02);
+  g.add(b, lip, door, win);
+  for (let i = 0; i < Math.floor(w / .6); i++) { const beam = new THREE.Mesh(new THREE.CylinderGeometry(.06, .06, .5), wood); beam.rotation.x = Math.PI / 2; beam.position.set(-w / 2 + .3 + i * .6, h - .25, d / 2 + .2); g.add(beam); }
+  g.position.set(x, 0, z); g.rotation.y = (rnd() - .5) * .25; scene.add(g);
+  if (burning) addFire(x, h + .2, z, Math.min(w, d) * .5);
+}
+const flameTex = tex(128, 256, (g, w, h) => {
+  const draw = (sc, col) => { g.fillStyle = col; g.beginPath(); g.moveTo(w / 2, h * (1 - sc)); g.bezierCurveTo(w * (.5 + .48 * sc), h * (1 - sc * .5), w * (.5 + .45 * sc), h, w / 2, h); g.bezierCurveTo(w * (.5 - .45 * sc), h, w * (.5 - .48 * sc), h * (1 - sc * .5), w / 2, h * (1 - sc)); g.fill(); };
+  draw(1, '#ff6a1a'); draw(.75, '#ffa22a'); draw(.45, '#ffe46a');
+});
+const smokeTex = tex(128, 128, (g, w, h) => { const gr = g.createRadialGradient(w / 2, h / 2, 2, w / 2, h / 2, w / 2); gr.addColorStop(0, 'rgba(90,80,90,.55)'); gr.addColorStop(1, 'rgba(90,80,90,0)'); g.fillStyle = gr; g.fillRect(0, 0, w, h); });
+const emberTex = tex(32, 32, (g, w, h) => { const gr = g.createRadialGradient(16, 16, 0, 16, 16, 16); gr.addColorStop(0, 'rgba(255,230,140,1)'); gr.addColorStop(1, 'rgba(255,120,20,0)'); g.fillStyle = gr; g.fillRect(0, 0, 32, 32); });
+function addFire(x, y, z, size) {
+  const g = new THREE.Group(); g.position.set(x, y, z); const flames = [], smokes = [], embers = [];
+  for (let i = 0; i < 6; i++) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: flameTex, depthWrite: false, transparent: true, color: new THREE.Color(1.6, 1.4, 1.2) })); s.userData = { ox: (rnd() - .5) * size * 1.3, oz: (rnd() - .5) * size * .8, sc: size * (.7 + rnd() * .7), ph: rnd() * 10 }; g.add(s); flames.push(s); }
+  for (let i = 0; i < 5; i++) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: smokeTex, depthWrite: false, transparent: true })); s.userData = { ph: rnd(), ox: (rnd() - .5) * size }; g.add(s); smokes.push(s); }
+  for (let i = 0; i < 8; i++) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: emberTex, depthWrite: false, transparent: true, blending: THREE.AdditiveBlending, color: new THREE.Color(3, 2, 1) })); s.userData = { ph: rnd(), ox: (rnd() - .5) * size * 2, sp: .5 + rnd() }; g.add(s); embers.push(s); }
+  const light = new THREE.PointLight(0xff8a3a, 14, 9, 1.6); light.position.y = 1; g.add(light);
+  scene.add(g); fires.push({ flames, smokes, embers, light, size });
+}
+function updateFires(t) {
+  for (const f of fires) {
+    f.flames.forEach(s => { const u = s.userData, fl = Math.sin(t * 14 + u.ph) * .5 + Math.sin(t * 8.3 + u.ph * 2) * .5, sc = u.sc * (1 + fl * .2); s.scale.set(sc * .75, sc * 1.5, 1); s.position.set(u.ox + Math.sin(t * 6 + u.ph) * .06, sc * .65, u.oz); });
+    f.smokes.forEach(s => { const k = (t * .3 + s.userData.ph) % 1, sc = f.size * (1.5 + k * 4); s.scale.set(sc, sc, 1); s.position.set(s.userData.ox + k * 2, f.size * 2 + k * 6, 0); s.material.opacity = (1 - k) * .5; });
+    f.embers.forEach(s => { const u = s.userData, k = (t * .4 * u.sp + u.ph) % 1; s.scale.setScalar(.12 * (1 - k)); s.position.set(u.ox + Math.sin(t * 3 + u.ph * 9) * .4, k * 5, Math.cos(t * 2 + u.ph * 7) * .3); });
+    f.light.intensity = 13 + Math.sin(t * 17) * 3 + Math.sin(t * 9.1) * 2;
+  }
+}
+[[0, -3, 3, 2.6, 2.4, 1], [3.8, -4.2, 2.6, 2.4, 2.1, 1], [-3.9, -4, 2.6, 2.8, 2.3, 1], [1.5, -8, 3.2, 2.6, 2.7, 1], [-2.2, -9, 2.4, 2.4, 2.1, 0],
+ [5.6, -9, 2.8, 2.6, 2.3, 1], [-6, -8, 2.4, 2.2, 2, 1], [7.4, -3.6, 2.4, 2.4, 2, 0], [-6.4, -2.2, 2, 2.2, 1.9, 1], [3, -12.5, 3, 2.6, 2.6, 1], [9.5, -8.5, 2.5, 2.4, 2.2, 0], [-1, -13.5, 2.6, 2.6, 2.4, 1]]
+  .forEach((a, i) => house(...a, i));
+// props: pots, hay, trees, cypress, cart
+const potMat = toon({ color: 0xc8602e });
+[[2, -1.3], [-1.8, -1.6], [4.6, -2.7], [-4.6, -2.2], [6.3, -1.9]].forEach(([x, z]) => { const p = new THREE.Mesh(new THREE.SphereGeometry(.3, 14, 10), potMat); p.scale.y = 1.15; p.position.set(x, .32, z); p.castShadow = true; scene.add(p); });
+const hayMat = toon({ color: 0xe8c45a });
+[[-3, .5], [5, .2]].forEach(([x, z]) => { const h = new THREE.Mesh(new THREE.CylinderGeometry(.55, .55, .5, 16), hayMat); h.position.set(x, .25, z); h.castShadow = true; scene.add(h); });
+const leaf = toon({ color: 0x7fb23e }), dleaf = toon({ color: 0x3f7a30 }), trunk = toon({ color: 0x7a4e2a });
+[[9.5, -1], [-8, -12], [11, -13], [8.5, 2.5], [-7.5, 1.5]].forEach(([x, z]) => { const t = new THREE.Mesh(new THREE.CylinderGeometry(.13, .2, 1.6), trunk); t.position.set(x, .8, z); const l = new THREE.Mesh(new THREE.IcosahedronGeometry(1.15, 1), leaf); l.position.set(x, 2.4, z); t.castShadow = l.castShadow = true; scene.add(t, l); });
+[[12, -6], [12.5, -10], [-10, -16], [13, -2]].forEach(([x, z]) => { const c = new THREE.Mesh(new THREE.ConeGeometry(.6, 4.5, 10), dleaf); c.position.set(x, 2.25, z); c.castShadow = true; scene.add(c); });
+// reeds in swamp
+const reedGeo = new THREE.CylinderGeometry(.03, .05, 1, 5); reedGeo.translate(0, .5, 0);
+const reeds = new THREE.InstancedMesh(reedGeo, toon({ color: 0x9aa84a }), 600), reedData = [];
+for (let i = 0; i < 600; i++) { const x = -9.6 - rnd() * 18, z = -20 + rnd() * 22.5; reedData.push({ x, z, h: .9 + rnd() * 1.4, lean: (rnd() - .5) * .4, ph: rnd() * 6 }); }
+reeds.castShadow = true; scene.add(reeds);
+const cattailGeo = new THREE.CapsuleGeometry(.07, .22, 4, 6), cattails = new THREE.InstancedMesh(cattailGeo, toon({ color: 0x7a4a2a }), 600); scene.add(cattails);
+const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), V = new THREE.Vector3(), S = new THREE.Vector3();
+function updateReeds(t) { reedData.forEach((r, i) => { const e = new THREE.Euler(Math.sin(t * 1.6 + r.ph) * .06, 0, r.lean + Math.sin(t * 2.2 + r.ph) * .06); Q.setFromEuler(e); M.compose(V.set(r.x, -.05, r.z), Q, S.set(1, r.h, 1)); reeds.setMatrixAt(i, M); V.set(0, r.h, 0).applyQuaternion(Q).add(new THREE.Vector3(r.x, -.05, r.z)); M.compose(V, Q, S.set(1, 1, 1)); cattails.setMatrixAt(i, M); }); reeds.instanceMatrix.needsUpdate = cattails.instanceMatrix.needsUpdate = true; }
+
+// ---------------- 2D characters (cutout, shaded, outlined) ----------------
+function shade(g, col, x, y, w, h) { const gr = g.createLinearGradient(x, y, x + w, y + h); gr.addColorStop(0, col[0]); gr.addColorStop(1, col[1]); return gr; }
+function drawChar(g, w, h, o) {
+  const cx = w / 2, L = 8; g.lineWidth = L; g.strokeStyle = INK;
+  const swing = o.swing || 0, up = o.armsUp, wave = o.wave || 0, bounce = o.bounce || 0;
+  g.translate(0, -bounce);
+  const legTop = h * .66, legLen = h * .3, bodyTop = h * .43;
+  // legs + sandals
+  [[-1, swing], [1, -swing]].forEach(([s, a]) => { g.save(); g.translate(cx + s * 24, legTop); g.rotate(a);
+    g.fillStyle = o.pants || o.skin; g.beginPath(); g.roundRect(-19, 0, 38, legLen * .8, 12); g.fill(); g.stroke();
+    g.fillStyle = '#6a3e1e'; g.beginPath(); g.ellipse(s * 6, legLen * .88, 22, 12, 0, 0, 7); g.fill(); g.stroke(); g.restore(); });
+  // back arm drawn first when running
+  const arm = (s) => { g.save(); g.translate(cx + s * 50, bodyTop + 16);
+    g.rotate(up ? s * -2.5 + Math.sin(wave + s) * .35 : s * .2 + (s > 0 ? -swing : swing) * 1.1);
+    g.fillStyle = shade(g, o.shirt, -14, 0, 28, 120); g.beginPath(); g.roundRect(-14, 0, 28, h * .19, 12); g.fill(); g.stroke();
+    g.fillStyle = o.skin; g.beginPath(); g.arc(0, h * .2, 15, 0, 7); g.fill(); g.stroke(); g.restore(); };
+  arm(-1);
+  // tunic body
+  g.fillStyle = shade(g, o.shirt, cx - 60, bodyTop, 120, 260);
+  g.beginPath(); g.moveTo(cx - 46, bodyTop); g.quadraticCurveTo(cx, bodyTop - 14, cx + 46, bodyTop); g.lineTo(cx + 60, legTop + 22); g.quadraticCurveTo(cx, legTop + 34, cx - 60, legTop + 22); g.closePath(); g.fill(); g.stroke();
+  g.strokeStyle = 'rgba(0,0,0,.25)'; g.lineWidth = 5; g.beginPath(); g.moveTo(cx - 10, bodyTop + 30); g.lineTo(cx - 16, legTop + 20); g.moveTo(cx + 22, bodyTop + 40); g.lineTo(cx + 28, legTop + 18); g.stroke();
+  g.strokeStyle = INK; g.lineWidth = L;
+  if (o.belt) { g.fillStyle = o.belt; g.beginPath(); g.roundRect(cx - 54, legTop - 40, 108, 18, 6); g.fill(); g.stroke(); }
+  arm(1);
+  // head
+  const hy = h * .25, hr = 70;
+  if (o.hat === 'scarf') { g.fillStyle = '#f4f1e8'; g.beginPath(); g.ellipse(cx, hy + 18, hr + 18, hr + 34, 0, 0, 7); g.fill(); g.stroke(); }
+  g.fillStyle = shade(g, [o.skin, o.skinD], cx - hr, hy - hr, hr * 2, hr * 2); g.beginPath(); g.ellipse(cx, hy, hr, hr * 1.04, 0, 0, 7); g.fill(); g.stroke();
+  if (o.hat === 'scarf') { g.fillStyle = '#f4f1e8'; g.beginPath(); g.ellipse(cx, hy - hr * .7, hr * .95, hr * .45, 0, Math.PI, 0); g.fill(); g.strokeStyle = 'rgba(0,0,0,.0)'; g.fill(); g.strokeStyle = INK; g.beginPath(); g.ellipse(cx, hy - hr * .55, hr * .98, hr * .55, 0, Math.PI * 1.02, -Math.PI * .02); g.stroke(); }
+  if (o.hat === 'cap') { g.fillStyle = shade(g, ['#9a7a58', '#6a4e34'], cx - 80, hy - 100, 160, 60); g.beginPath(); g.ellipse(cx, hy - hr * .55, hr * 1.02, hr * .55, 0, Math.PI, 0); g.lineTo(cx + hr * 1.25, hy - hr * .5); g.lineTo(cx - hr * 1.02, hy - hr * .5); g.closePath(); g.fill(); g.stroke(); }
+  if (o.hat === 'curly') { g.fillStyle = '#2a1a10'; for (let a = 0; a < 9; a++) { g.beginPath(); g.arc(cx + Math.cos(Math.PI + a * Math.PI / 8) * hr * .9, hy - hr * .35 + Math.sin(Math.PI + a * Math.PI / 8) * hr * .75, 20, 0, 7); g.fill(); } }
+  // ears
+  if (o.hat !== 'scarf') { g.fillStyle = o.skin; [-1, 1].forEach(s => { g.beginPath(); g.ellipse(cx + s * (hr + 4), hy + 6, 12, 18, 0, 0, 7); g.fill(); g.stroke(); }); g.fillStyle = shade(g, [o.skin, o.skinD], cx - hr, hy - hr, hr * 2, hr * 2); g.beginPath(); g.ellipse(cx, hy, hr - 4, hr * 1.04 - 4, 0, 0, 7); g.fill(); }
+  // beard
+  if (o.beard) { g.fillStyle = o.beard; g.beginPath(); g.moveTo(cx - hr * .85, hy + 5); g.quadraticCurveTo(cx - hr * .8, hy + hr * 1.25, cx, hy + hr * 1.2); g.quadraticCurveTo(cx + hr * .8, hy + hr * 1.25, cx + hr * .85, hy + 5); g.quadraticCurveTo(cx, hy + hr * .55, cx - hr * .85, hy + 5); g.fill(); g.stroke(); }
+  // eyes
+  const er = o.panic ? 17 : 13, look = o.look || 0;
+  [-24, 24].forEach(dx => { g.fillStyle = '#fff'; g.beginPath(); g.ellipse(cx + dx, hy - 6, er, er + 4, 0, 0, 7); g.fill(); g.lineWidth = 5; g.stroke(); g.fillStyle = '#111'; g.beginPath(); g.arc(cx + dx + look, hy - 4, o.panic ? 5 : 7, 0, 7); g.fill(); });
+  g.lineWidth = 7; [-1, 1].forEach(s => { g.beginPath(); g.moveTo(cx + s * 40, hy - (o.panic ? 38 : 28)); g.lineTo(cx + s * 12, hy - (o.panic ? 30 : 26)); g.stroke(); });
+  // nose
+  g.fillStyle = o.skinD; g.beginPath(); g.ellipse(cx, hy + 18, 11, 13, 0, 0, 7); g.fill(); g.lineWidth = 5; g.stroke();
+  // mouth
+  g.fillStyle = '#6a1a12'; g.beginPath(); if (o.panic) g.ellipse(cx, hy + 46, 15, 19, 0, 0, 7); else g.ellipse(cx, hy + 42, 18, 8, 0, 0, Math.PI); g.fill(); g.stroke();
+  // cheeks
+  g.fillStyle = 'rgba(230,90,80,.35)'; [-1, 1].forEach(s => { g.beginPath(); g.ellipse(cx + s * 44, hy + 26, 12, 8, 0, 0, 7); g.fill(); });
+  if (o.stache) { g.fillStyle = o.stache; g.beginPath(); g.ellipse(cx - 14, hy + 32, 18, 7, .25, 0, 7); g.ellipse(cx + 14, hy + 32, 18, 7, -.25, 0, 7); g.fill(); }
+}
+function sprite(frames, hgt, draw = drawChar, aspect = .5, cw = 512) {
+  const texs = frames.map(o => tex(cw, cw / aspect, (g, w, h) => draw(g, w, h, o)));
+  const mat = new THREE.MeshToonMaterial({ gradientMap: grad3, map: texs[0], transparent: true, alphaTest: .5, side: THREE.DoubleSide });
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(hgt * aspect, hgt), mat); m.geometry.translate(0, hgt / 2, 0);
+  m.castShadow = true; m.customDepthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: texs[0], alphaTest: .5 });
+  m.setFrame = i => { mat.map = texs[((i % texs.length) + texs.length) % texs.length]; m.customDepthMaterial.map = mat.map; };
+  scene.add(m); return m;
+}
+const CAST = {
+  dad: { skin: '#f0b07a', skinD: '#d48a58', shirt: ['#2f9ab0', '#1d6a82'], pants: '#6a5a4a', hat: 'cap', beard: '#2a1a10', belt: '#7a4a22' },
+  mum: { skin: '#f3bd8c', skinD: '#d9966a', shirt: ['#7cbf5a', '#4a8a36'], hat: 'scarf' },
+  kid: { skin: '#c98a5a', skinD: '#a86a3e', shirt: ['#ffb43a', '#e0821a'], hat: 'curly' },
+  gramp: { skin: '#f0b07a', skinD: '#d48a58', shirt: ['#8a6ac8', '#5e449a'], hat: 'cap', stache: '#e8e0d0' },
+};
+const panicFrames = c => [0, 1, 2, 3].map(i => ({ ...c, armsUp: true, panic: true, wave: i * 1.57, look: i % 2 ? 6 : -6, bounce: [0, 10, 0, 6][i] }));
+const runFrames = c => [0, 1, 2, 3].map(i => ({ ...c, panic: true, swing: [.55, 0, -.55, 0][i], bounce: [0, 14, 0, 14][i], look: -8 }));
+const P = {}, R = {};
+for (const k in CAST) { const s = k === 'kid' ? 1.5 : 2.1; P[k] = sprite(panicFrames(CAST[k]), s); R[k] = sprite(runFrames(CAST[k]), s); }
+
+// animals
+function drawChicken(g, w, h, f) { g.lineWidth = 7; g.strokeStyle = INK; g.translate(0, f ? -10 : 0);
+  g.strokeStyle = '#e8a020'; g.lineWidth = 8; g.beginPath(); g.moveTo(110, 180); g.lineTo(100 + (f ? 20 : -10), 240); g.moveTo(140, 180); g.lineTo(150 + (f ? -15 : 15), 240); g.stroke(); g.strokeStyle = INK; g.lineWidth = 7;
+  g.fillStyle = '#fbfaf4'; g.beginPath(); g.ellipse(125, 140, 75, 55, -.2, 0, 7); g.fill(); g.stroke();
+  g.beginPath(); g.ellipse(185, 80, 35, 38, 0, 0, 7); g.fill(); g.stroke();
+  g.fillStyle = '#e83a2a'; g.beginPath(); g.arc(180, 42, 12, 0, 7); g.arc(195, 46, 10, 0, 7); g.fill(); g.stroke();
+  g.fillStyle = '#ffb020'; g.beginPath(); g.moveTo(215, 78); g.lineTo(242, 88); g.lineTo(215, 96); g.fill(); g.stroke();
+  g.fillStyle = '#111'; g.beginPath(); g.arc(195, 74, 6, 0, 7); g.fill();
+  g.fillStyle = '#e8e2d0'; g.beginPath(); g.ellipse(110, 135 + (f ? -15 : 0), 40, 22, -.5 + (f ? -.6 : 0), 0, 7); g.fill(); g.stroke(); }
+function drawGoat(g, w, h, f) { g.lineWidth = 7; g.strokeStyle = INK; const a = f ? .4 : -.4;
+  [[120, a], [150, -a], [300, -a], [330, a]].forEach(([x, r]) => { g.save(); g.translate(x, 200); g.rotate(r); g.fillStyle = '#f2efe6'; g.beginPath(); g.roundRect(-10, 0, 20, 80, 6); g.fill(); g.stroke(); g.fillStyle = '#3a2a1a'; g.fillRect(-10, 68, 20, 12); g.restore(); });
+  g.fillStyle = '#f7f4ec'; g.beginPath(); g.ellipse(225, 175, 130, 55, 0, 0, 7); g.fill(); g.stroke();
+  g.fillStyle = '#a0603a'; g.beginPath(); g.ellipse(200, 160, 40, 26, .3, 0, 7); g.fill(); g.beginPath(); g.ellipse(280, 190, 25, 18, 0, 0, 7); g.fill();
+  g.fillStyle = '#f7f4ec'; g.beginPath(); g.moveTo(330, 150); g.lineTo(380, 70); g.lineTo(440, 95); g.lineTo(430, 130); g.lineTo(370, 180); g.closePath(); g.fill(); g.stroke();
+  g.fillStyle = '#c8b89a'; g.beginPath(); g.moveTo(380, 70); g.quadraticCurveTo(360, 30, 335, 40); g.lineTo(372, 82); g.fill(); g.stroke();
+  g.fillStyle = '#111'; g.beginPath(); g.arc(405, 92, 6, 0, 7); g.fill(); g.fillStyle = '#e8e0cc'; g.beginPath(); g.moveTo(420, 130); g.lineTo(412, 165); g.lineTo(402, 135); g.fill(); }
+const chickens = [0, 1, 2].map(() => sprite([0, 1], .55, drawChicken, 1, 256));
+const goat = sprite([0, 1], 1.0, drawGoat, 1.6, 512);
+
+// raider on horse
+function drawRider(g, w, h, f) {
+  g.lineWidth = 8; g.strokeStyle = INK; const leg = [.55, .15, -.45, -.1][f]; g.translate(0, [0, -8, 0, 5][f]);
+  const horse = ['#7a4426', '#5a2e18'];
+  [[160, leg], [195, -leg], [345, -leg], [380, leg]].forEach(([x, a]) => { g.save(); g.translate(x, 260); g.rotate(a); g.fillStyle = horse[1]; g.beginPath(); g.roundRect(-13, 0, 26, 115, 9); g.fill(); g.stroke(); g.fillStyle = '#2a1a10'; g.fillRect(-13, 100, 26, 15); g.restore(); });
+  g.fillStyle = shade(g, horse, 120, 180, 280, 120); g.beginPath(); g.ellipse(270, 235, 150, 66, 0, 0, 7); g.fill(); g.stroke();
+  g.beginPath(); g.moveTo(365, 215); g.lineTo(440, 105); g.lineTo(500, 118); g.lineTo(508, 152); g.lineTo(452, 162); g.lineTo(412, 258); g.closePath(); g.fill(); g.stroke();
+  g.fillStyle = '#fff'; g.beginPath(); g.arc(468, 125, 9, 0, 7); g.fill(); g.lineWidth = 4; g.stroke(); g.fillStyle = '#111'; g.beginPath(); g.arc(471, 125, 4, 0, 7); g.fill(); g.lineWidth = 8;
+  g.fillStyle = '#2a160a'; g.beginPath(); g.moveTo(360, 205); g.lineTo(435, 95); g.lineTo(418, 140); g.lineTo(375, 222); g.fill();
+  g.beginPath(); g.moveTo(122, 215); g.quadraticCurveTo(70, 240, 82, 315); g.lineTo(104, 312); g.quadraticCurveTo(104, 255, 128, 232); g.fill(); g.stroke();
+  g.fillStyle = '#c23a2a'; g.beginPath(); g.moveTo(205, 205); g.quadraticCurveTo(150, 170, 160, 110); g.lineTo(240, 100); g.fill(); g.stroke(); // cape
+  g.fillStyle = shade(g, ['#3a5a8a', '#24406a'], 230, 100, 80, 110); g.beginPath(); g.roundRect(230, 100, 76, 105, 16); g.fill(); g.stroke();
+  g.fillStyle = '#4a3020'; g.beginPath(); g.roundRect(248, 180, 28, 85, 9); g.fill(); g.stroke();
+  g.fillStyle = '#f0b07a'; g.beginPath(); g.arc(270, 72, 38, 0, 7); g.fill(); g.stroke();
+  g.fillStyle = '#9aa0aa'; g.beginPath(); g.arc(270, 64, 41, Math.PI, 0); g.lineTo(312, 66); g.lineTo(228, 66); g.closePath(); g.fill(); g.stroke();
+  g.fillStyle = '#f0ead8'; [[238, -1], [302, 1]].forEach(([x, s]) => { g.beginPath(); g.moveTo(x, 50); g.quadraticCurveTo(x + s * 26, 30, x + s * 16, -2); g.quadraticCurveTo(x + s * 10, 30, x - s * 6, 40); g.fill(); g.stroke(); });
+  g.fillStyle = '#d07a2a'; g.beginPath(); g.moveTo(240, 90); g.quadraticCurveTo(270, 140, 300, 90); g.quadraticCurveTo(270, 104, 240, 90); g.fill(); g.stroke();
+  g.lineWidth = 5; g.beginPath(); g.moveTo(272, 66); g.lineTo(292, 74); g.stroke(); g.fillStyle = '#111'; g.beginPath(); g.arc(285, 78, 5, 0, 7); g.fill();
+  g.lineWidth = 8; g.strokeStyle = '#24406a'; g.lineWidth = 20; g.beginPath(); g.moveTo(296, 120); g.lineTo(338, 66); g.stroke();
+  g.strokeStyle = INK; g.lineWidth = 6; g.fillStyle = '#6a3e1e'; g.save(); g.translate(342, 58); g.rotate(.35); g.beginPath(); g.roundRect(-7, -45, 14, 70, 4); g.fill(); g.stroke(); g.restore();
+}
+function riderSprite(len) {
+  const m = sprite([0, 1, 2, 3], len * .75, drawRider, 4 / 3, 512); m.userData.len = len;
+  const fl = new THREE.Sprite(new THREE.SpriteMaterial({ map: flameTex, depthWrite: false, transparent: true, color: new THREE.Color(1.6, 1.4, 1.2) }));
+  fl.position.set(len * (360 / 512 - .5), len * .75 * (1 - 0 / 384) + .05, .03); m.add(fl); m.userData.flame = fl;
+  const tl = new THREE.PointLight(0xff8a3a, 5, 5); tl.position.copy(fl.position); m.add(tl);
+  return m;
+}
+const riders = [riderSprite(2.8), riderSprite(3.2), riderSprite(3.2), riderSprite(3.2)];
+// dust puffs
+const dustTex = tex(64, 64, (g) => { g.fillStyle = 'rgba(240,215,170,.9)'; g.beginPath(); g.arc(32, 32, 26, 0, 7); g.fill(); g.strokeStyle = 'rgba(120,80,40,.6)'; g.lineWidth = 3; g.stroke(); });
+const dust = [...Array(24)].map(() => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: dustTex, transparent: true, depthWrite: false })); scene.add(s); return s; });
+
+// ---------------- shots ----------------
+const ease = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2, lerp = (a, b, k) => a + (b - a) * k;
+function face(m, flip) { m.lookAt(camera.position.x, m.position.y, camera.position.z); if (flip) m.scale.x = -Math.abs(m.scale.x); else m.scale.x = Math.abs(m.scale.x); }
+function rider(i, x, z, dir, t, sink = 0, tilt = 0) {
+  const h = riders[i]; h.visible = true; h.position.set(x, -sink, z); h.setFrame(Math.floor(t * 11)); face(h, dir < 0); h.rotateZ(tilt * dir);
+  const s = h.userData.len * (.24 + .05 * Math.sin(t * 22 + i)); h.userData.flame.scale.set(s * .55, s, 1);
+  // dust behind
+  for (let k = 0; k < 6; k++) { const d = dust[i * 6 + k], ph = ((t * 2.2 + k / 6) % 1); d.visible = sink === 0; d.position.set(x - dir * (.8 + ph * 1.5) * (h.userData.len / 3), .25 + ph * .5, z + .05); d.scale.setScalar(.35 + ph * .8); d.material.opacity = (1 - ph) * .8; }
+}
+function hideAll() { [...Object.values(P), ...Object.values(R), ...riders, ...chickens, goat, ...dust].forEach(o => o.visible = false); }
+function shot(t) {
+  hideAll();
+  if (t < 1.35) { // family panics in front of burning village; raider gallops past
+    const k = t / 1.35;
+    camera.fov = 46; camera.position.set(lerp(1.2, .4, k), 1.75, lerp(10.5, 9.3, ease(k))); camera.lookAt(0, 1.55, 0);
+    const spots = { gramp: [-2.3, 1.6], dad: [-.7, 2.6], mum: [.9, 2.3], kid: [2.1, 2.9] }, off = { gramp: 1, dad: 0, mum: 2, kid: 3 };
+    for (const n in spots) { const p = P[n]; p.visible = true; p.position.set(spots[n][0], 0, spots[n][1]); p.setFrame(Math.floor(t * 9) + off[n]); face(p); }
+    chickens.forEach((c, i) => { c.visible = true; const x = lerp(-3 + i * .8, 4 + i, (k + i * .2) % 1); c.position.set(x, Math.abs(Math.sin(t * 14 + i)) * .2, 3.6 + i * .3); c.setFrame(Math.floor(t * 12 + i)); face(c, true); });
+    goat.visible = true; goat.position.set(lerp(3.6, 2.6, k), 0, 1.2); goat.setFrame(Math.floor(t * 8)); face(goat, true);
+    rider(0, lerp(-9, 8, k), -1.5, 1, t);
+  } else if (t < 2.8) { // drone sweep: raiders circle the burning village
+    const k = (t - 1.35) / 1.45, a = lerp(-.95, -.4, ease(k));
+    camera.fov = 52; camera.position.set(Math.sin(a) * 19, lerp(14, 11, k), Math.cos(a) * 19 - 3); camera.lookAt(-1, 0, -5);
+    [[8.5, 0], [9.5, 1.6], [7.8, 3.2], [10, 4.7]].forEach(([r, ph], i) => { const ang = ph + t * 1.15; rider(i, Math.cos(ang) * r, -5 + Math.sin(ang) * r * .55, Math.sin(ang) > 0 ? -1 : 1, t + i * .3); });
+    ['dad', 'mum', 'kid'].forEach((n, i) => { const r = R[n]; r.visible = true; r.position.set(lerp(-1 + i * .7, -7.5 + i * .7, k), 0, .8 + i * .5); r.setFrame(Math.floor(t * 12) + i); face(r, true); });
+  } else { // cross-section: family flees into the swamp, raider's horse sinks in the mud
+    const k = (t - 2.8) / 2.2;
+    camera.fov = 44; camera.position.set(lerp(-7.5, -11, ease(k)), .9, 15); camera.lookAt(lerp(-7.5, -11, ease(k)), .2, 3);
+    ['dad', 'mum', 'kid', 'gramp'].forEach((n, i) => { const r = R[n]; r.visible = true; const x = lerp(-6.5 - i * 1.1, -14 - i * 1.1, k); r.position.set(x, x < -9 ? -.1 : 0, 3.3 - i * .25); r.setFrame(Math.floor(t * 12) + i); face(r, true); });
+    const hx = lerp(-2.5, -10.3, Math.min(1, k * 1.3)), into = Math.max(0, -9.2 - hx);
+    rider(0, hx, 4.05, -1, into > 0 ? 2.8 + t * .2 : t, Math.min(1.7, into * 2.2), into > 0 ? Math.sin(t * 10) * .07 : 0);
+    if (into > 0) for (let q = 0; q < 6; q++) dust[q].visible = false;
+  }
+  camera.updateProjectionMatrix();
+}
+
+// ---------------- captions ----------------
+function caption(t) {
+  const tv = t - VO_OFFSET, w = WORDS.words.find(x => tv >= x.s && tv < x.e); if (!w) return;
+  const pop = Math.min(1, (tv - w.s) / .07), sc = .8 + .2 * pop;
+  octx.save(); octx.translate(W / 2, H * .68); octx.scale(sc, sc);
+  octx.font = '900 84px "Inter Display", Inter, sans-serif'; octx.textAlign = 'center'; octx.textBaseline = 'middle'; octx.lineJoin = 'round';
+  octx.lineWidth = 16; octx.strokeStyle = '#000'; octx.strokeText(w.w, 0, 4); octx.strokeText(w.w, 0, 0);
+  octx.fillStyle = '#fff'; octx.fillText(w.w, 0, 0); octx.restore();
+}
+window.renderAt = (t) => {
+  updateReeds(t); updateFires(t); shot(t);
+  composer.render();
+  octx.drawImage(renderer.domElement, 0, 0);
+  caption(t);
+  return out.toDataURL('image/jpeg', .92);
+};
+window.ready = true;
+</script></body></html>
