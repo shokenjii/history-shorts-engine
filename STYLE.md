@@ -14,3 +14,6 @@ Style 4 in `proto/dirs.html?dir=4`, "torch-lit night":
 
 # Audio rule (sho, 2026-12-12)
 - NO MUSIC, ever. Use narration and sound effects only.
+
+# Mix rule (sho, 2026-12-12)
+- Voice must sit clearly louder than sound effects. Duck effects hard under narration (about x0.35).
