@@ -94,7 +94,7 @@ const fBase = document.createElement('canvas'); fBase.width = fcw; fBase.height 
 const fc = document.createElement('canvas'); fc.width = fcw; fc.height = fch; const fg = fc.getContext('2d'); fg.lineJoin = fg.lineCap = 'round';
 const faceT = new THREE.CanvasTexture(fc); faceT.colorSpace = THREE.SRGBColorSpace; faceT.anisotropy = 8;
 const faceMesh = new THREE.Mesh(new THREE.PlaneGeometry(FX1 - FX0, FY0 - FY1), toon({ map: faceT, transparent: true, alphaTest: .5 })); faceMesh.position.set((FX0 + FX1) / 2, (FY0 + FY1) / 2, FZ + .01); faceMesh.receiveShadow = true; scene.add(faceMesh);
-const FAULTS = [[-5.9, [[-5.9, BOT], [-5.4, -13], [-6.1, -9], [-5.5, -6], [-6.0, -4], [-5.9, -2.85]]], [10.2, [[10.6, BOT], [10.0, -13], [10.8, -8], [10.1, -4], [10.4, -1], [10.2, .3]]]];
+const FAULTS = [[-3.0, [[-3.4, BOT], [-2.6, -15], [-3.5, -11], [-2.7, -7], [-3.3, -3.5], [-3.0, -.95]]], [8.0, [[8.5, BOT], [7.6, -15], [8.6, -11], [7.7, -7], [8.4, -3.5], [8.0, 0]]]];
 const DRAINS = [-.8, 1.6, 4.2, 6.6, 8.6];
 let faceKey = '';
 function profile(t) { const p = [[FX0, LOW_Y], [LOW_X, LOW_Y]];
@@ -122,7 +122,7 @@ function drawFace(t, st) {
   if (st.drains > 0) DRAINS.forEach((x, k) => { if (st.drains * DRAINS.length < k + .5) return; g.fillStyle = '#3a3430'; g.fillRect(cx(x - .14), cy(0), .28 * PPU, .22 * PPU); g.fillStyle = '#5ab8ff'; g.fillRect(cx(x - .1), cy(-.1), .2 * PPU, .1 * PPU); });
   if (st.drains > 0) for (let i = 0; i < NST; i++) { const x = sx0(i) + .55; g.fillStyle = '#3a3430'; g.fillRect(cx(x - .12), cy(sy(i)), .24 * PPU, .2 * PPU); g.fillStyle = '#5ab8ff'; g.fillRect(cx(x - .08), cy(sy(i) - .09), .16 * PPU, .09 * PPU); }
   // fault lines glow up from the depths
-  if (st.faults > 0) FAULTS.forEach(([, pts]) => { const n = Math.max(2, Math.ceil(st.faults * pts.length)); g.lineWidth = 22; g.strokeStyle = 'rgba(255,90,30,.35)'; g.beginPath(); pts.slice(0, n).forEach(([x, y], i) => i ? g.lineTo(cx(x), cy(y)) : g.moveTo(cx(x), cy(y))); g.stroke(); g.lineWidth = 9; g.strokeStyle = '#ff7a2a'; g.stroke(); g.lineWidth = 3; g.strokeStyle = '#ffe0a0'; g.stroke(); });
+  if (st.faults > 0) FAULTS.forEach(([, pts]) => { const n = Math.max(2, Math.ceil(st.faults * pts.length)); g.lineWidth = 34; g.strokeStyle = 'rgba(255,90,30,.4)'; g.beginPath(); pts.slice(0, n).forEach(([x, y], i) => i ? g.lineTo(cx(x), cy(y)) : g.moveTo(cx(x), cy(y))); g.stroke(); g.lineWidth = 14; g.strokeStyle = '#ff7a2a'; g.stroke(); g.lineWidth = 5; g.strokeStyle = '#ffe0a0'; g.stroke(); });
   g.restore();
   // soil + grass rim along the surface
   g.lineWidth = .3 * PPU; g.strokeStyle = '#5a3c24'; g.beginPath(); pr.forEach(([x, y], i) => i ? g.lineTo(cx(x), cy(y) + .12 * PPU) : g.moveTo(cx(x), cy(y) + .12 * PPU)); g.stroke();
@@ -339,7 +339,7 @@ function actors(t) {
       tr.position.x = tr.userData.x0 - sk * 1.6; tr.position.y = slopeY(tr.position.x); tr.rotation.z = sk * .7; }); });
   const bulge = t > BUL0 && t < FIX + .6 ? cl01((t - BUL0) / 1.6) * (1 - cl01((t - FIX) / .6)) : 0;
   STEPS.forEach((g, i) => { g.position.x = (sx0(i) + sx1(i)) / 2 - bulge * .12 * (i < 4 ? 1 : .5) + (bulge > .2 ? Math.sin(t * 30 + i) * .01 : 0); });
-  drawFace(t, { wet: t > BUL0 && t < FIX + 1.5 ? cl01((t - BUL0) / 1.2) * (1 - cl01((t - FIX - .5) / 1)) : 0, bulge, layers: cl01((t - FIX) / (LAY1 - FIX)), drains: cl01((t - CUT) / 1.4), faults: t > FLT && t < S(7) ? cl01((t - FLT) / 1.2) : 0 });
+  drawFace(t, { wet: t > BUL0 && t < FIX + 1.5 ? cl01((t - BUL0) / 1.2) * (1 - cl01((t - FIX - .5) / 1)) : 0, bulge, layers: cl01((t - FIX) / (LAY1 - FIX)), drains: cl01((t - CUT) / 1.4), faults: t > FLT && t < S(7) ? cl01((t - FLT) / .6) : 0 });
   // channels on top
   CHANS.forEach(({ m, wv, k }) => { const s = cl01((t - CUT - k * .25) / .5); m.visible = s > 0; m.scale.z = Math.max(.01, s); wv.visible = s > 0 && t > CUT + .5; wv.scale.z = Math.max(.01, s); });
   // canal + fountains
